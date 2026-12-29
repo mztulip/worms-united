@@ -259,6 +259,14 @@ void vga_write8(uint32_t a, uint8_t v)
         if (mask & (4 << p)) g_plane[p + 2][off & ~1u] = v;
         return;
     }
+    /* Mode-X fast path: write mode 0, no rotate/ALU/set-reset, full bitmask */
+    if ((g_gc[5] & 3) == 0 && g_gc[1] == 0 && g_gc[3] == 0 && g_gc[8] == 0xFF) {
+        if (mask & 1) g_plane[0][off] = v;
+        if (mask & 2) g_plane[1][off] = v;
+        if (mask & 4) g_plane[2][off] = v;
+        if (mask & 8) g_plane[3][off] = v;
+        return;
+    }
     {
         int wm = g_gc[5] & 3;
         uint8_t rot = g_gc[3] & 7, bitmask = g_gc[8];
@@ -293,6 +301,112 @@ void vga_write8(uint32_t a, uint8_t v)
         for (p = 0; p < 4; p++)
             if (mask & (1 << p)) g_plane[p][off] = val[p];
     }
+}
+
+/* Fast Mode-X / Chain-4 bulk write for WR32, REP MOVS, and REP STOS */
+int vga_fast_copy(uint32_t a, const uint8_t *src, uint32_t n)
+{
+    uint32_t off;
+    uint8_t mask = g_seq[2] & 0x0F;
+    if (vga_inhibit) return 1;
+    if (n == 0) return 1;
+    if ((g_gc[5] & 3) != 0 || g_gc[1] != 0 || g_gc[3] != 0 || g_gc[8] != 0xFF) return 0;
+    if (!map_offset(a, &off) || off + n > 0x10000u) return 0;
+    if (!(g_seq[4] & 0x08) && (g_seq[4] & 0x04)) {
+        /* Mode-X planar */
+        if (mask & 1) memcpy(g_plane[0] + off, src, n);
+        if (mask & 2) memcpy(g_plane[1] + off, src, n);
+        if (mask & 4) memcpy(g_plane[2] + off, src, n);
+        if (mask & 8) memcpy(g_plane[3] + off, src, n);
+        return 1;
+    }
+    if ((g_seq[4] & 0x08) && mask == 0x0F) {
+        /* Chain-4 (Mode 13h): plane = off & 3, index = off & ~3 */
+        uint32_t i = 0;
+        while (i < n && ((off + i) & 3u)) {
+            g_plane[(off + i) & 3u][(off + i) & 0xFFFCu] = src[i];
+            i++;
+        }
+        for (; i + 4u <= n; i += 4u) {
+            uint32_t idx = (off + i) & 0xFFFCu;
+            g_plane[0][idx] = src[i + 0];
+            g_plane[1][idx] = src[i + 1];
+            g_plane[2][idx] = src[i + 2];
+            g_plane[3][idx] = src[i + 3];
+        }
+        while (i < n) {
+            g_plane[(off + i) & 3u][(off + i) & 0xFFFCu] = src[i];
+            i++;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+int vga_fast_fill(uint32_t a, uint8_t v, uint32_t n)
+{
+    uint32_t off;
+    uint8_t mask = g_seq[2] & 0x0F;
+    if (vga_inhibit) return 1;
+    if (n == 0) return 1;
+    if ((g_gc[5] & 3) != 0 || g_gc[1] != 0 || g_gc[3] != 0 || g_gc[8] != 0xFF) return 0;
+    if (!map_offset(a, &off) || off + n > 0x10000u) return 0;
+    if (!(g_seq[4] & 0x08) && (g_seq[4] & 0x04)) {
+        /* Mode-X planar */
+        if (mask & 1) memset(g_plane[0] + off, v, n);
+        if (mask & 2) memset(g_plane[1] + off, v, n);
+        if (mask & 4) memset(g_plane[2] + off, v, n);
+        if (mask & 8) memset(g_plane[3] + off, v, n);
+        return 1;
+    }
+    if ((g_seq[4] & 0x08) && mask == 0x0F) {
+        uint32_t i = 0;
+        while (i < n && ((off + i) & 3u)) {
+            g_plane[(off + i) & 3u][(off + i) & 0xFFFCu] = v;
+            i++;
+        }
+        for (; i + 4u <= n; i += 4u) {
+            uint32_t idx = (off + i) & 0xFFFCu;
+            g_plane[0][idx] = v;
+            g_plane[1][idx] = v;
+            g_plane[2][idx] = v;
+            g_plane[3][idx] = v;
+        }
+        while (i < n) {
+            g_plane[(off + i) & 3u][(off + i) & 0xFFFCu] = v;
+            i++;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* Native C replacement for WRMS.EXE Mode-X linear->planar blitters (0x4371a7, 0x43744a, 0x43748d) */
+void vga_blit_modex(uint32_t src_addr, uint32_t dst_addr, uint32_t pairs)
+{
+    uint32_t off, i, n = pairs * 2u;
+    const uint8_t *s;
+    uint8_t *p0, *p1, *p2, *p3;
+    if (vga_inhibit || n == 0) return;
+    if (!map_offset(dst_addr, &off) || off + n > 0x10000u) return;
+    s = M + (src_addr & RT_MEM_MASK);
+    p0 = g_plane[0] + off;
+    p1 = g_plane[1] + off;
+    p2 = g_plane[2] + off;
+    p3 = g_plane[3] + off;
+    for (i = 0; i < n; i++) {
+        p0[i] = s[0];
+        p1[i] = s[1];
+        p2[i] = s[2];
+        p3[i] = s[3];
+        s += 4;
+    }
+    g_seq[2] = 0x08;
+}
+
+void vga_blit_320x168(uint32_t src_addr, uint32_t dst_addr)
+{
+    vga_blit_modex(src_addr, dst_addr, 168u * 40u);
 }
 
 /* ---- ports -------------------------------------------------------------------------------------------- */
@@ -502,7 +616,9 @@ int vga_render(uint8_t *pixels, int *w, int *h, uint32_t *palette)
             }
             line += offset;
         }
-        for (i = 0; i < pw * rows; i++) pixels[i] &= g_pel_mask;
+        if (g_pel_mask != 0xFF) {
+            for (i = 0; i < pw * rows; i++) pixels[i] &= g_pel_mask;
+        }
         return 1;
     }
     /* 16-colour planar */

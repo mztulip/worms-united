@@ -34,6 +34,50 @@ const uint8_t rt_parity[256] = {
 
 static void dump_ring(void);
 
+uint16_t rt_rd16_slow(uint32_t a)
+{
+    uint16_t v;
+    if (RT_IS_VGA(a) || RT_IS_VGA(a + 1u)) return (uint16_t)(RD8(a) | (RD8(a + 1u) << 8));
+    memcpy(&v, M + (a & RT_MEM_MASK), 2);
+    return v;
+}
+
+uint32_t rt_rd32_slow(uint32_t a)
+{
+    uint32_t v;
+    if (RT_IS_VGA(a) || RT_IS_VGA(a + 3u))
+        return (uint32_t)RD8(a) | ((uint32_t)RD8(a + 1u) << 8) | ((uint32_t)RD8(a + 2u) << 16) |
+               ((uint32_t)RD8(a + 3u) << 24);
+    memcpy(&v, M + (a & RT_MEM_MASK), 4);
+    return v;
+}
+
+void rt_wr16_slow(uint32_t a, uint16_t w)
+{
+    if (RT_IS_VGA(a) || RT_IS_VGA(a + 1u)) {
+        WR8(a, w & 0xFFu);
+        WR8(a + 1u, w >> 8);
+        return;
+    }
+    memcpy(M + (a & RT_MEM_MASK), &w, 2);
+}
+
+void rt_wr32_slow(uint32_t a, uint32_t v)
+{
+    if (RT_IS_VGA(a) || RT_IS_VGA(a + 3u)) {
+        if (RT_IS_VGA(a) && RT_IS_VGA(a + 3u)) {
+            uint8_t b[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
+            if (vga_fast_copy(a, b, 4)) return;
+        }
+        WR8(a, v & 0xFFu);
+        WR8(a + 1u, (v >> 8) & 0xFFu);
+        WR8(a + 2u, (v >> 16) & 0xFFu);
+        WR8(a + 3u, v >> 24);
+        return;
+    }
+    memcpy(M + (a & RT_MEM_MASK), &v, 4);
+}
+
 /* ---- logging ------------------------------------------------------------------------------------------- */
 void rt_log(const char *fmt, ...)
 {
@@ -742,6 +786,7 @@ static void present(void)
 {
     int w = 0, h = 0;
     if (!vga_render(g_frame, &w, &h, g_pal)) return;
+#ifndef RT_LOW_MEM
     if (w == 320 && h == 200 && vga_page() >= 0) {
         const uint8_t *rows;
         int ww, wx, n, k, wc, off;
@@ -784,6 +829,7 @@ static void present(void)
             return;
         }
     }
+#endif
     if (w == 320 && h == 200 && vga_page() >= 0) pointer8(g_frame, 320, 0);
     host_present(g_frame, w, h, g_pal);
 #ifdef RT_TRACE_CALLS
@@ -805,7 +851,11 @@ void rt_poll(void)
 {
     uint64_t now;
     int delivered = 0;
+#ifdef RT_LOW_MEM
+    rt_poll_budget = 16000;
+#else
     rt_poll_budget = 4000;
+#endif
     if (rt_in_irq) return;
     now = host_time_us();
     while (g_paused && !host_should_quit()) {
@@ -874,8 +924,13 @@ void rt_poll(void)
     audio_poll();
     if (now >= g_next_frame) {
         present();
+#ifdef RT_LOW_MEM
+        g_next_frame += 40000u; /* 25 Hz (native Worms rate) */
+        if (now > g_next_frame + 120000u) g_next_frame = now + 40000u;
+#else
         g_next_frame += 14286u; /* 70 Hz */
         if (now > g_next_frame + 100000u) g_next_frame = now + 14286u;
+#endif
         delivered = 1;
     }
     /* pacing: frequent polls with nothing to do mean the guest is waiting for time to pass */

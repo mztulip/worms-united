@@ -39,6 +39,7 @@ static Track g_trk[MAX_TRACKS + 1]; /* 1-based */
 static int g_ntrk;
 static uint32_t g_leadout;
 static int g_toc_done;
+int rt_no_cd_audio; /* set non-zero to skip OGG CD music (saves RAM/CPU on no-FPU ARM) */
 
 static struct {
     int playing, paused;
@@ -78,6 +79,11 @@ static void cd_toc(void)
     g_trk[1].start = 0;
     g_trk[1].sectors = vfs_cd_sectors();
     at = g_trk[1].sectors;
+    if (rt_no_cd_audio) {
+        g_leadout = at;
+        rt_log("CD: audio tracks disabled (--no-music), %u data sectors", g_leadout);
+        return;
+    }
     for (t = 2; t <= MAX_TRACKS; t++) {
         char name[32], real[64];
         uint8_t *data;

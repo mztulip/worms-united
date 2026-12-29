@@ -102,6 +102,10 @@ void bios_tick(void);  /* 18.2 Hz BIOS tick at 0x46C */
 
 void vga_init(void);
 void vga_set_mode(int mode);
+int vga_fast_copy(uint32_t a, const uint8_t *src, uint32_t n);
+int vga_fast_fill(uint32_t a, uint8_t v, uint32_t n);
+void vga_blit_modex(uint32_t src_addr, uint32_t dst_addr, uint32_t pairs);
+void vga_blit_320x168(uint32_t src_addr, uint32_t dst_addr);
 uint8_t vga_port_in(uint16_t port);
 void vga_port_out(uint16_t port, uint8_t v);
 /* render the current screen as indices + palette; returns 0 when nothing is visible (text mode) */

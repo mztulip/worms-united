@@ -40,7 +40,9 @@ extern uint8_t *M;  /* guest linear memory */
 enum { SEG_ES, SEG_CS, SEG_SS, SEG_DS, SEG_FS, SEG_GS };
 enum { F_C = 1, F_Z = 2, F_S = 4, F_O = 8, F_P = 16, F_A = 32 };
 
+#ifndef RT_MEM_SIZE
 #define RT_MEM_SIZE (64u << 20)
+#endif
 #define RT_MEM_MASK (RT_MEM_SIZE - 1u)
 
 /* ---- runtime services (rt/*.c) -------------------------------------------------------------------------- */
@@ -91,6 +93,10 @@ void rt_divide_error(void);
 
 uint8_t vga_read8(uint32_t a);
 void vga_write8(uint32_t a, uint8_t v);
+uint16_t rt_rd16_slow(uint32_t a);
+uint32_t rt_rd32_slow(uint32_t a);
+void rt_wr16_slow(uint32_t a, uint16_t v);
+void rt_wr32_slow(uint32_t a, uint32_t v);
 
 extern int32_t rt_poll_budget;
 extern const uint8_t rt_parity[256];
@@ -117,24 +123,34 @@ void rt_trace_leave(uint32_t addr);
 
 RT_INLINE uint8_t RD8(uint32_t a)
 {
-    if (RT_IS_VGA(a)) return vga_read8(a);
+    if (__builtin_expect(RT_IS_VGA(a), 0)) return vga_read8(a);
     return M[a & RT_MEM_MASK];
 }
 RT_INLINE uint16_t RD16(uint32_t a)
 {
+#if defined(__arm__)
+    if (__builtin_expect(RT_IS_VGA(a) || (a & 1u), 0)) return rt_rd16_slow(a);
+    return *(const uint16_t *)(M + (a & RT_MEM_MASK));
+#else
     uint16_t v;
     if (RT_IS_VGA(a) || RT_IS_VGA(a + 1u)) return (uint16_t)(RD8(a) | (RD8(a + 1u) << 8));
     memcpy(&v, M + (a & RT_MEM_MASK), 2);
     return v;
+#endif
 }
 RT_INLINE uint32_t RD32(uint32_t a)
 {
+#if defined(__arm__)
+    if (__builtin_expect(RT_IS_VGA(a) || (a & 3u), 0)) return rt_rd32_slow(a);
+    return *(const uint32_t *)(M + (a & RT_MEM_MASK));
+#else
     uint32_t v;
     if (RT_IS_VGA(a) || RT_IS_VGA(a + 3u))
         return (uint32_t)RD8(a) | ((uint32_t)RD8(a + 1u) << 8) | ((uint32_t)RD8(a + 2u) << 16) |
                ((uint32_t)RD8(a + 3u) << 24);
     memcpy(&v, M + (a & RT_MEM_MASK), 4);
     return v;
+#endif
 }
 #ifdef RT_TRACE_CALLS
 extern uint32_t rt_watch_lo, rt_watch_hi;
@@ -146,7 +162,7 @@ void rt_watch_write(uint32_t a);
 RT_INLINE void WR8(uint32_t a, uint32_t v)
 {
     RT_WATCH(a);
-    if (RT_IS_VGA(a)) {
+    if (__builtin_expect(RT_IS_VGA(a), 0)) {
         vga_write8(a, (uint8_t)v);
         return;
     }
@@ -155,6 +171,13 @@ RT_INLINE void WR8(uint32_t a, uint32_t v)
 RT_INLINE void WR16(uint32_t a, uint32_t v)
 {
     RT_WATCH(a);
+#if defined(__arm__)
+    if (__builtin_expect(RT_IS_VGA(a) || (a & 1u), 0)) {
+        rt_wr16_slow(a, (uint16_t)v);
+        return;
+    }
+    *(uint16_t *)(M + (a & RT_MEM_MASK)) = (uint16_t)v;
+#else
     uint16_t w = (uint16_t)v;
     if (RT_IS_VGA(a) || RT_IS_VGA(a + 1u)) {
         WR8(a, w & 0xFFu);
@@ -162,10 +185,18 @@ RT_INLINE void WR16(uint32_t a, uint32_t v)
         return;
     }
     memcpy(M + (a & RT_MEM_MASK), &w, 2);
+#endif
 }
 RT_INLINE void WR32(uint32_t a, uint32_t v)
 {
     RT_WATCH(a);
+#if defined(__arm__)
+    if (__builtin_expect(RT_IS_VGA(a) || (a & 3u), 0)) {
+        rt_wr32_slow(a, v);
+        return;
+    }
+    *(uint32_t *)(M + (a & RT_MEM_MASK)) = v;
+#else
     if (RT_IS_VGA(a) || RT_IS_VGA(a + 3u)) {
         WR8(a, v & 0xFFu);
         WR8(a + 1u, (v >> 8) & 0xFFu);
@@ -174,13 +205,21 @@ RT_INLINE void WR32(uint32_t a, uint32_t v)
         return;
     }
     memcpy(M + (a & RT_MEM_MASK), &v, 4);
+#endif
 }
 
 /* ---- stack ---------------------------------------------------------------------------------------------- */
 RT_INLINE void PUSH32(uint32_t v)
 {
-    R.esp -= 4u;
-    WR32(R.esp, v);
+    uint32_t sp = R.esp - 4u;
+    R.esp = sp;
+#if defined(__arm__)
+    if (__builtin_expect((sp & 3u) == 0u, 1)) {
+        *(uint32_t *)(M + (sp & RT_MEM_MASK)) = v;
+        return;
+    }
+#endif
+    WR32(sp, v);
 }
 RT_INLINE void PUSH16(uint32_t v)
 {
@@ -189,9 +228,14 @@ RT_INLINE void PUSH16(uint32_t v)
 }
 RT_INLINE uint32_t POP32(void)
 {
-    uint32_t v = RD32(R.esp);
-    R.esp += 4u;
-    return v;
+    uint32_t sp = R.esp;
+    R.esp = sp + 4u;
+#if defined(__arm__)
+    if (__builtin_expect((sp & 3u) == 0u, 1)) {
+        return *(const uint32_t *)(M + (sp & RT_MEM_MASK));
+    }
+#endif
+    return RD32(sp);
 }
 RT_INLINE uint32_t POP16(void)
 {

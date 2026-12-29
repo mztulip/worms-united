@@ -47,6 +47,12 @@ void rt_movs(int size, int rep, uint32_t sbase)
             R.ecx = 0;
             return;
         }
+        if (plain(s, n) && RT_IS_VGA(d) && RT_IS_VGA(d + n - 1u) && vga_fast_copy(d, M + s, n)) {
+            R.esi += n;
+            R.edi += n;
+            R.ecx = 0;
+            return;
+        }
     }
     while (R.ecx) {
         wr(size, R.es_base + R.edi, rd(size, sbase + R.esi));
@@ -78,6 +84,14 @@ void rt_stos(int size, int rep)
                 uint32_t i;
                 for (i = 0; i < n; i += (uint32_t)size) memcpy(M + d + i, &v, (size_t)size);
             }
+            R.edi += n;
+            R.ecx = 0;
+            return;
+        }
+        if (RT_IS_VGA(d) && RT_IS_VGA(d + n - 1u) &&
+            (size == 1 || v == 0u || (size == 2 && ((v & 0xFF) == (v >> 8))) ||
+             (size == 4 && v == (v & 0xFFu) * 0x01010101u)) &&
+            vga_fast_fill(d, (uint8_t)(v & 0xFFu), n)) {
             R.edi += n;
             R.ecx = 0;
             return;

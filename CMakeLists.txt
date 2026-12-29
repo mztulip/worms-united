@@ -47,6 +47,11 @@ option(RT_TRACE_CALLS "record guest function entries (debugging)" OFF)
 if(RT_TRACE_CALLS)
   target_compile_definitions(wormscore PUBLIC RT_TRACE_CALLS)
 endif()
+set(WRM_MEM_MB 64 CACHE STRING "Guest DOS linear memory size in MiB (power of 2: 16, 32, 64)")
+target_compile_definitions(wormscore PUBLIC "RT_MEM_SIZE=(${WRM_MEM_MB}u<<20)")
+if(WRM_MEM_MB LESS 64)
+  set_source_files_properties(src/rt/core.c PROPERTIES COMPILE_DEFINITIONS RT_LOW_MEM)
+endif()
 foreach(m ${GEN_MODULES})
   target_include_directories(wormscore PRIVATE gen/${m})
 endforeach()
@@ -56,7 +61,11 @@ if(MSVC)
   target_compile_definitions(wormscore PRIVATE _CRT_SECURE_NO_WARNINGS)
   set_source_files_properties(${GEN_SOURCES} PROPERTIES COMPILE_OPTIONS "/O2;/Ob2;/GF;/bigobj")
 else()
+  target_compile_definitions(wormscore PRIVATE _DEFAULT_SOURCE _POSIX_C_SOURCE=200809L)
   target_compile_options(wormscore PRIVATE -Wall -Wno-comment -Wno-unused-label -Wno-unused-variable -Wno-unused-but-set-variable)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+    target_compile_options(wormscore PRIVATE -mcpu=arm926ej-s -fno-pie -fno-PIC -fno-stack-protector -fomit-frame-pointer)
+  endif()
   # the generated code at -O2 as with MSVC (clang needs about 2.5 s and 180 MB per file there; -O3 brings
   # nothing measurable for this kind of code), with the warnings its mechanical style gives switched off
   set_source_files_properties(${GEN_SOURCES} PROPERTIES COMPILE_OPTIONS
@@ -190,4 +199,25 @@ elseif(APPLE)
     # the tests' built-in-files run reads build/wormsgame.pak
     add_custom_target(wormsgame_pak ALL DEPENDS "${WRM_PAK}")
   endif()
+elseif(UNIX AND NOT APPLE)
+  find_package(Threads REQUIRED)
+  find_library(SDL_LIB NAMES SDL REQUIRED)
+  find_path(SDL_INC NAMES SDL/SDL.h REQUIRED)
+
+  add_executable(worms_linux
+    src/platform/linux/linux_main.c
+    src/platform/posix/posix_sys.c)
+  target_include_directories(worms_linux PRIVATE "${SDL_INC}")
+  target_compile_options(worms_linux PRIVATE -Wall -O2)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+    target_compile_options(worms_linux PRIVATE -mcpu=arm926ej-s -fno-pie -fno-PIC -fno-stack-protector -fomit-frame-pointer)
+    target_link_options(worms_linux PRIVATE -no-pie)
+  endif()
+  target_link_libraries(worms_linux PRIVATE wormscore "${SDL_LIB}" Threads::Threads m)
+
+  add_executable(worms_headless
+    src/platform/headless/headless_main.c
+    src/platform/posix/posix_sys.c)
+  target_compile_options(worms_headless PRIVATE -Wall -O2)
+  target_link_libraries(worms_headless PRIVATE wormscore wormsvideo Threads::Threads m)
 endif()

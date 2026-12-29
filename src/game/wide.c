@@ -156,7 +156,42 @@ static int hook_compose(void)
 {
     uint32_t a[13];
     uint32_t period[3], x[3], r, g;
-    int i, j, row, cols = g_w;
+    int i, j, row, cols;
+    if (g_pass == PASS_NONE) {
+        /* Fast native C path for normal 320-px rendering (replaces 8,300-line self-modifying x86 0x4302cc) */
+        for (i = 1; i <= 12; i++) a[i] = RD32(R.esp + 4u * (uint32_t)i);
+        if ((int32_t)a[9] <= 0) {
+            R.esp += 4u;
+            return 1;
+        }
+        for (i = 0; i < 3; i++) period[i] = a[5 + i] == WORLD_W ? a[5 + i] : a[5 + i] - 4u;
+        for (r = 0; r < a[9]; r++) {
+            const uint8_t *l1 = M + ((a[1] + r * a[5]) & RT_MEM_MASK);
+            const uint8_t *l2 = M + ((a[2] + r * a[6]) & RT_MEM_MASK);
+            const uint8_t *l3 = M + ((a[3] + r * a[7]) & RT_MEM_MASK);
+            uint8_t *o = M + ((a[4] + r * a[8]) & RT_MEM_MASK);
+            x[0] = a[10];
+            x[1] = a[11];
+            x[2] = a[12];
+            for (g = 0; g < VIEW_W; g += 4) {
+                for (j = 0; j < 4; j++) {
+                    uint8_t b = l1[x[0] + (uint32_t)j];
+                    if (b & 0x80) {
+                        b = l2[x[1] + (uint32_t)j];
+                        if (b & 0x80) b = l3[x[2] + (uint32_t)j];
+                    }
+                    o[g + (uint32_t)j] = b;
+                }
+                for (i = 0; i < 3; i++) {
+                    x[i] += 4;
+                    if (x[i] > period[i]) x[i] -= period[i];
+                }
+            }
+        }
+        R.esp += 4u;
+        return 1;
+    }
+    cols = g_w;
     if (g_pass != PASS_LAYERS) return 0;
     for (i = 1; i <= 12; i++) a[i] = RD32(R.esp + 4u * (uint32_t)i);
     if ((int32_t)a[9] <= 0) { /* no rows (the original returns at once) */
@@ -399,8 +434,21 @@ int wrms_hook(uint32_t addr)
     case 0x4302ccu:
         return hook_compose();
     case 0x4371a7u:
+        if (g_pass == PASS_NONE && g_w == 0) {
+            vga_blit_320x168(R.eax, R.edx);
+            R.esp += 4u;
+            return 1;
+        }
         if (hook_view_copy()) return 1;
         return hook_hd_copy();
+    case 0x43744au:
+        vga_blit_modex(R.eax, R.edx, 0x1f40u);
+        R.esp += 4u;
+        return 1;
+    case 0x43748du:
+        vga_blit_modex(R.eax, R.edx, R.ebx);
+        R.esp += 4u;
+        return 1;
     case 0x417dacu: /* the pointer: drawn by the runtime (wide_pointer) */
         if (g_pass != PASS_SIDE) {
             int r;
