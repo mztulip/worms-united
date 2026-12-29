@@ -20,6 +20,8 @@ int wide_page(int page, const uint8_t **rows, int *w, int *x);
 /* the game's pointer, while the game draws it: where it is now (in the game's own 320 columns, the motion the
  * game has not taken in yet included) and its picture (16 x 14, 16 a row, 0x80: clear); else 0 */
 int wide_pointer(int page, int *x, int *y, const uint8_t **pic);
+/* set absolute touch cursor position (320x200 screen coords, thread-safe from UI thread) */
+void wide_set_touch_cursor(int x, int y);
 
 #ifdef __cplusplus
 }

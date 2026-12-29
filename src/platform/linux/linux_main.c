@@ -21,6 +21,7 @@
 #include <SDL/SDL.h>
 
 #include "../../game/game.h"
+#include "../../game/wide.h"
 #include "../../rt/host.h"
 
 extern FILE *g_logfile;
@@ -520,7 +521,7 @@ int main(int argc, char **argv)
     pthread_t gthread;
     /* game-area touch tracking */
     int touch_in_game = 0;
-    int touch_last_x = 0, touch_last_y = 0, touch_moved = 0;
+    uint32_t lmb_min_release_tick = 0;
     uint32_t tap_release_tick = 0;
 
     memset(&opt, 0, sizeof opt);
@@ -644,16 +645,16 @@ int main(int argc, char **argv)
                         press_touchbar_at(mx);
                     } else {
                         touch_in_game = 1;
-                        touch_last_x = mx;
-                        touch_last_y = my;
-                        touch_moved = 0;
+                        tap_release_tick = 0;
+                        wide_set_touch_cursor(mx, my);
                         if (!rt_mouse_relative()) {
                             int fx = mx * 65535 / (SCREEN_W - 1);
                             int fy = my * 65535 / (GAME_H - 1);
                             rt_mouse_move(fx, fy);
-                            g_mouse_buttons_mask |= 1;
-                            rt_mouse_buttons(g_mouse_buttons_mask);
                         }
+                        g_mouse_buttons_mask |= 1;
+                        rt_mouse_buttons(g_mouse_buttons_mask);
+                        lmb_min_release_tick = SDL_GetTicks() + 180u;
                     }
                 } else if (ev.button.button == SDL_BUTTON_RIGHT) {
                     g_mouse_buttons_mask |= 2;
@@ -671,16 +672,11 @@ int main(int argc, char **argv)
                         release_active_btn();
                     }
                 } else if (touch_in_game && (ev.motion.state & SDL_BUTTON(1))) {
-                    int dx = mx - touch_last_x;
-                    int dy = my - touch_last_y;
-                    touch_last_x = mx;
-                    touch_last_y = my;
-                    touch_moved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
-                    if (rt_mouse_relative()) {
-                        rt_mouse_motion(dx * 2, dy * 2);
-                    } else {
+                    int gy = my < GAME_H ? my : GAME_H - 1;
+                    wide_set_touch_cursor(mx, gy);
+                    if (!rt_mouse_relative()) {
                         int fx = mx * 65535 / (SCREEN_W - 1);
-                        int fy = (my < GAME_H ? my : GAME_H - 1) * 65535 / (GAME_H - 1);
+                        int fy = gy * 65535 / (GAME_H - 1);
                         rt_mouse_move(fx, fy);
                     }
                 }
@@ -692,13 +688,10 @@ int main(int argc, char **argv)
                     if (g_active_btn >= 0) {
                         release_active_btn();
                     } else if (touch_in_game) {
-                        if (rt_mouse_relative()) {
-                            /* short tap without drag -> brief LMB click */
-                            if (touch_moved <= 8) {
-                                g_mouse_buttons_mask |= 1;
-                                rt_mouse_buttons(g_mouse_buttons_mask);
-                                tap_release_tick = SDL_GetTicks() + 60u;
-                            }
+                        uint32_t now_tick = SDL_GetTicks();
+                        if ((int32_t)(lmb_min_release_tick - now_tick) > 0) {
+                            /* keep LMB held long enough for Worms's frame loop to register the click */
+                            tap_release_tick = lmb_min_release_tick;
                         } else {
                             g_mouse_buttons_mask &= ~1;
                             rt_mouse_buttons(g_mouse_buttons_mask);

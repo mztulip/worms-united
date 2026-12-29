@@ -387,6 +387,21 @@ static int hook_view_copy(void)
 #define PTR_PIC 0x51c800u
 static uint64_t g_ptr_time;     /* when the game last drew it */
 static uint8_t g_ptr_pic[14][16]; /* its picture then (the game builds it there for the drawing) */
+static volatile int g_touch_pending;
+static int g_touch_x, g_touch_y;
+
+void wide_set_touch_cursor(int x, int y)
+{
+    if (x < 0) x = 0;
+    if (x > 0x13d) x = 0x13d;
+    if (y < 0) y = 0;
+    if (y > 0xa7) y = 0xa7;
+    host_lock();
+    g_touch_x = x;
+    g_touch_y = y;
+    g_touch_pending = 1;
+    host_unlock();
+}
 
 int wide_pointer(int page, int *x, int *y, const uint8_t **pic)
 {
@@ -458,7 +473,19 @@ int wrms_hook(uint32_t addr)
         R.esp += 4u;
         return 1;
     case 0x417ce5u: /* the motion read is added to the pointer now */
-        if (g_pass != PASS_SIDE) mouse_seen();
+        if (g_pass != PASS_SIDE) {
+            mouse_seen();
+            if (g_touch_pending) {
+                int tx, ty;
+                host_lock();
+                tx = g_touch_x;
+                ty = g_touch_y;
+                g_touch_pending = 0;
+                host_unlock();
+                WR32(PTR_X, (uint32_t)tx);
+                WR32(PTR_Y, (uint32_t)ty);
+            }
+        }
         return 0;
     case 0x432cf0u:
         return hdzoom_compose();
