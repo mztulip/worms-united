@@ -276,27 +276,37 @@ int hdzoom_compose(void)
     }
     if (step == 0) return 0;
     if (g_want == 0) {
-        /* Fast native C replacement for 11,350-line self-modifying x86 0x432cf0 when HD zoom is off */
-        static uint32_t col_lut[3][VIEW_W];
+        /* Fast native C replacement for 11,350-line self-modifying x86 0x432cf0 (zero 64-bit divisions) */
+        static uint16_t col_lut[3][VIEW_W];
         int r, c;
+        uint32_t racc = 0;
         for (i = 0; i < 3; i++) {
             uint32_t s = a[5 + i];
-            period[i] = s == WORLD_W ? s : s > 4u && s < 4096u ? s - 4u : 0u;
-            x[i] = a[11 + i];
-            for (c = 0; c < VIEW_W; c++)
-                col_lut[i][c] = layer_col((int64_t)x[i] + texel(c, step, 1), period[i]);
+            uint32_t per = s == WORLD_W ? s : s > 4u && s < 4096u ? s - 4u : 0u;
+            uint32_t x0 = a[11 + i];
+            uint32_t cacc = 0;
+            for (c = 0; c < VIEW_W; c++) {
+                uint32_t col = x0 + (cacc >> 16);
+                if (per != 0u) {
+                    while (col >= per) col -= per;
+                }
+                col_lut[i][c] = (uint16_t)col;
+                cacc += step;
+            }
         }
         for (r = 0; r < rows; r++) {
-            uint32_t sr = (uint32_t)texel(r, step, 1);
+            uint32_t sr = racc >> 16;
             const uint8_t *l1 = M + ((a[1] + sr * a[5]) & RT_MEM_MASK);
             const uint8_t *l2 = M + ((a[2] + sr * a[6]) & RT_MEM_MASK);
             const uint8_t *l3 = M + ((a[3] + sr * a[7]) & RT_MEM_MASK);
             uint8_t *o = M + ((a[4] + (uint32_t)r * a[8]) & RT_MEM_MASK);
+            const uint16_t *c0 = col_lut[0], *c1 = col_lut[1], *c2 = col_lut[2];
+            racc += step;
             for (c = 0; c < VIEW_W; c++) {
-                uint8_t b = l1[col_lut[0][c]];
+                uint8_t b = l1[c0[c]];
                 if (b & 0x80) {
-                    b = l2[col_lut[1][c]];
-                    if (b & 0x80) b = l3[col_lut[2][c]];
+                    b = l2[c1[c]];
+                    if (b & 0x80) b = l3[c2[c]];
                 }
                 o[c] = b;
             }

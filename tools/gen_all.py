@@ -18,7 +18,7 @@ from iso import Iso  # noqa: E402
 MODULES = [
     # the game (installed folder).  Hooked for the wide view (src/game/wide.c): the frame function, the layers and
     # their composer, the copy of the playfield to the screen, and the frame's steps that draw at fixed places
-    ("BIN/WRMS.EXE", "wrms", "--hook", "4052d1,406d51,4302cc,4371a7,43744a,43748d,"
+    ("BIN/WRMS.EXE", "wrms", "--hook", "4052d1,406d51,4302cc,436e84,4371a7,43744a,43748d,"
      "40118a,401fc8,403c99,403f55,404a32,404c24,4050fc,4051c1,40115c,410593,417f59,43761f,4026f3,4025a1,401dc5,4069a1,"
      "432cf0,4375a1,"   # the scaled composer and object drawer, for the zoom at a higher resolution (hdzoom.c)
      "417dac,417ce5"),  # the pointer: drawn by the runtime instead, ahead of the game (wide.c)

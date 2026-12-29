@@ -605,16 +605,51 @@ int vga_render(uint8_t *pixels, int *w, int *h, uint32_t *palette)
         *w = pw;
         *h = rows;
         line = start;
-        for (y = 0; y < rows; y++) {
-            uint8_t *dst = pixels + y * pw;
-            for (x = 0; x < pw / 4; x++) {
-                uint32_t a = ((line + (uint32_t)x) << shift) & 0xFFFFu;
-                dst[4 * x + 0] = g_plane[0][a];
-                dst[4 * x + 1] = g_plane[1][a];
-                dst[4 * x + 2] = g_plane[2][a];
-                dst[4 * x + 3] = g_plane[3][a];
+        if (shift == 0 && (line & 0xFFFFu) + (uint32_t)rows * offset <= 0x10000u) {
+            /* Mode-X fast path: stride 1 per plane, 32-bit word writes */
+            for (y = 0; y < rows; y++) {
+                uint32_t *dst32 = (uint32_t *)(pixels + y * pw);
+                uint32_t base = line & 0xFFFFu;
+                const uint8_t *p0 = g_plane[0] + base;
+                const uint8_t *p1 = g_plane[1] + base;
+                const uint8_t *p2 = g_plane[2] + base;
+                const uint8_t *p3 = g_plane[3] + base;
+                int q = pw >> 2;
+                for (x = 0; x < q; x++) {
+                    dst32[x] = (uint32_t)p0[x] | ((uint32_t)p1[x] << 8) |
+                               ((uint32_t)p2[x] << 16) | ((uint32_t)p3[x] << 24);
+                }
+                line += offset;
             }
-            line += offset;
+        } else if (shift == 2 && ((line << 2) & 0xFFFFu) + (uint32_t)rows * (offset << 2) <= 0x10000u) {
+            /* Chain-4 (Mode 13h) fast path: stride 4 per plane, 32-bit word writes */
+            for (y = 0; y < rows; y++) {
+                uint32_t *dst32 = (uint32_t *)(pixels + y * pw);
+                uint32_t base = (line << 2) & 0xFFFFu;
+                const uint8_t *p0 = g_plane[0] + base;
+                const uint8_t *p1 = g_plane[1] + base;
+                const uint8_t *p2 = g_plane[2] + base;
+                const uint8_t *p3 = g_plane[3] + base;
+                int q = pw >> 2;
+                for (x = 0; x < q; x++) {
+                    int idx = x << 2;
+                    dst32[x] = (uint32_t)p0[idx] | ((uint32_t)p1[idx] << 8) |
+                               ((uint32_t)p2[idx] << 16) | ((uint32_t)p3[idx] << 24);
+                }
+                line += offset;
+            }
+        } else {
+            for (y = 0; y < rows; y++) {
+                uint8_t *dst = pixels + y * pw;
+                for (x = 0; x < pw / 4; x++) {
+                    uint32_t a = ((line + (uint32_t)x) << shift) & 0xFFFFu;
+                    dst[4 * x + 0] = g_plane[0][a];
+                    dst[4 * x + 1] = g_plane[1][a];
+                    dst[4 * x + 2] = g_plane[2][a];
+                    dst[4 * x + 3] = g_plane[3][a];
+                }
+                line += offset;
+            }
         }
         if (g_pel_mask != 0xFF) {
             for (i = 0; i < pw * rows; i++) pixels[i] &= g_pel_mask;

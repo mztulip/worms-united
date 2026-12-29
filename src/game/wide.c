@@ -448,6 +448,19 @@ int wrms_hook(uint32_t addr)
         return hook_layers();
     case 0x4302ccu:
         return hook_compose();
+    case 0x436e84u: {
+        uint32_t src = R.eax & RT_MEM_MASK, dst = R.edx;
+        if (RT_IS_VGA(dst) && RT_IS_VGA(dst + 53759u) && vga_fast_copy(dst, M + src, 53760u)) {
+            R.esp += 4u;
+            return 1;
+        }
+        if (!RT_IS_VGA(dst) && !RT_IS_VGA(dst + 53759u)) {
+            memcpy(M + (dst & RT_MEM_MASK), M + src, 53760u);
+            R.esp += 4u;
+            return 1;
+        }
+        return 0;
+    }
     case 0x4371a7u:
         if (g_pass == PASS_NONE && g_w == 0) {
             vga_blit_320x168(R.eax, R.edx);
